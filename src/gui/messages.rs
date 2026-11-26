@@ -1,8 +1,9 @@
 // these are the messages sent around the program. This is divded up here because start.rs imports this
 // as well as the actual music-playing portion of the app
 
-use crate::types::{AppError, PungeMusicObject, UserPlaylist};
-use crate::types::{MusicData, YouTubeData};
+use crate::types::{
+    AppError, MusicData, PungeMusicObject, UserPlaylist, YouTubeData, YouTubeReturn,
+};
 use serde::{ser, Deserialize, Serialize};
 use tokio::sync::mpsc as async_sender;
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -38,9 +39,9 @@ pub enum ProgramCommands {
     PlaylistResults(String, Result<rusty_ytdl::search::Playlist, AppError>),
     DownloadMedia(String, String, String), // link, path, mp3 or mp4
     DownloadMediaWorked(Result<String, AppError>), // to call when download media returns
-    YouTubeDownloadStarted,
     YouTubeDownloadProgress(String),
-    YouTubeDownloadFinished(Result<PungeMusicObject, AppError>), // returns string that just says it downloaded alright
+    YouTubePathReturn(String, String), // single case in yt\interface\init_download where we return the path to the main program to remove the old path
+    YouTubeDownloadFinished(Result<YouTubeReturn, AppError>), // returns string that just says it downloaded alright
     UpdateCombobox(ComboBoxType, String), // little ugly lol. cause the type is a const
     SearchYouTube(String),
     SearchYouTubeResults(Vec<crate::types::YouTubeSearchResult>),

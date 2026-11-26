@@ -1,13 +1,13 @@
-use crate::db::insert::add_to_main;
-use crate::gui::messages::ProgramCommands;
-use crate::types::{AppError, DatabaseErrors, PungeMusicObject, YouTubeData};
+use crate::gui::messages::ProgramCommands::{self, YouTubeDownloadFinished};
+use crate::types::{AppError, DatabaseErrors, PungeMusicObject, YouTubeData, YouTubeReturn};
 use crate::utils::sep_video;
 use itertools::Itertools;
 use log::{debug, error, info, warn};
 use regex::Regex;
-use rusqlite;
+use rusqlite::{self, params, Connection};
 use rusty_ytdl::Video;
 use sipper::{sipper, Sipper, Straw};
+use std::path::Path;
 use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
@@ -24,8 +24,7 @@ pub async fn playlist_wrapper(
 pub fn download_vid_to_punge<'a>(
     url: String,
     playlist_title: Option<&'a str>,
-    order: usize,
-) -> impl Straw<PungeMusicObject, ProgramCommands, AppError> + use<'a> {
+) -> impl Straw<YouTubeReturn, ProgramCommands, AppError> + use<'a> {
     // get info -> check if exists -> download -> stream download to main thread using sipper -> once done insert into main
     sipper(move |mut sender| async move {
         // define some video options
@@ -44,13 +43,55 @@ pub fn download_vid_to_punge<'a>(
         let final_details = decipher_details(video_details.clone(), playlist_title)
             .await
             .unwrap(); // pretty sure it cannot fail
+        println!("the details are: {:?}", &final_details);
         let author = clean_inputs_for_win_saving(clean_author(final_details.author));
         let title = clean_inputs_for_win_saving(clean_title(final_details.title));
         let album = clean_inputs_for_win_saving(final_details.album);
-        // where the song will be saved...
-        let naming_conv = format!("{} - {}{}", author, title, video_id.clone());
+        let mut naming_conv = format!("{} - {}{}", author, title, video_id.clone());
+        naming_conv = naming_conv
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .collect();
+        // filter out weird chars that mess with directories and stuff
         info!("the file will be named {}", &naming_conv);
         let mp3_file = format!("{}{}.mp3", mp3, naming_conv);
+
+        if title == "punge_playlist" {
+            let seconds = video_details.length_seconds.parse::<u32>().unwrap();
+            // this means it is a video that has the songs in the description, and we want to break it apart
+            let temp_obj = create_punge_music_obj(
+                title.clone(),
+                author.clone(),
+                album.clone(),
+                "none".to_string(),
+                mp3_file.clone(),
+                jpg_file.clone(),
+                video_id.clone(),
+                seconds,
+            );
+            // need to download, check if it exists (maybe just one of the children)
+            if std::path::Path::new(&mp3_file).exists() {
+                if check_if_exists(&video_id) {
+                    // nest it i guess...
+                    warn!("the video already exists (one vid playlist version)")
+                }
+                let punge_iter = sep_video::separate(&video_details, temp_obj, mp3, seconds);
+                info!("returning the 'punge iter': {:?}", &punge_iter);
+                return Ok(YouTubeReturn::Multiple(punge_iter));
+            }
+            let result = init_download(&url, &mp3_file, &jpg_file, &video_id)
+                .run(&sender)
+                .await;
+            match result {
+                Ok(()) => {
+                    let punge_iter = sep_video::separate(&video_details, temp_obj, mp3, seconds);
+                    info!("returning the 'punge iter': {:?}", &punge_iter);
+                    return Ok(YouTubeReturn::Multiple(punge_iter));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        // where the song will be saved...
         let punge_obj = create_punge_music_obj(
             title,
             author,
@@ -63,24 +104,31 @@ pub fn download_vid_to_punge<'a>(
                 .length_seconds
                 .parse()
                 .expect("Somehow not a number?"),
-            order,
         );
-        if check_if_exists(&video_id) && playlist_title.is_none() {
-            // if the entry exists already
-            warn!("The video already exists");
-            return Err(AppError::DatabaseError(
-                DatabaseErrors::DatabaseEntryExistsError,
-            ));
-        }
         if std::path::Path::new(&mp3_file).exists() {
-            // should this be checked for eariler? can we???
-            return Err(AppError::DatabaseError(DatabaseErrors::FileExistsError));
+            // if file exists, we try to insert again
+            if check_if_exists(&video_id) && playlist_title.is_none() {
+                // if the entry exists already
+                warn!("The video already exists");
+                sender
+                    .send(ProgramCommands::YouTubeDownloadFinished(Err(
+                        AppError::DatabaseError(DatabaseErrors::DatabaseEntryExistsError),
+                    )))
+                    .await;
+                return Err(AppError::DatabaseError(
+                    DatabaseErrors::DatabaseEntryExistsError,
+                ));
+                // if it exists and it is in database, ignore
+                // edge cases where it is downloaded but doesnt exist yet (usually my fault)
+            }
+            return Ok(YouTubeReturn::Single(punge_obj));
         }
         let result = init_download(&url, &mp3_file, &jpg_file, &video_id)
             .run(&sender)
             .await;
         match result {
-            Ok(()) => return Ok(punge_obj),
+            Ok(()) => return Ok(YouTubeReturn::Single(punge_obj)),
+
             Err(e) => return Err(e),
         }
     })
@@ -143,7 +191,24 @@ pub async fn decipher_details(
     // and i never use it..
     // 6. / else: title = title, author = author, album = single. hit no others...
 
-    let youtube_data = if playlist_title.is_none() && details.title.contains(" - ") {
+    let youtube_data = if description_timestamp_check(details.description.as_str())
+        || details.chapters.len() > 1
+    // sometimes it can have chapters without the description i guess?
+    {
+        let (album, author) = if details.title.contains(" - ") {
+            let i = details.title.split(" - ").collect_vec();
+            (i[0].to_string(), i[0].to_string())
+        } else {
+            let album = details.title.clone();
+            let author = details.author.unwrap().name;
+            (album, author)
+        };
+        YouTubeData {
+            title: String::from("punge_playlist"), // should we be using a None for this?
+            author,
+            album,
+        }
+    } else if playlist_title.is_none() && details.title.contains(" - ") {
         // #1, has a dash in title, no playlist
         let title_string = details.title.split(" - ").collect_vec();
         let title = title_string[0].to_string(); // first half of the title
@@ -179,60 +244,7 @@ pub async fn decipher_details(
             author: author.unwrap().name.to_string(),
             album: album.to_string(),
         };
-        // let obj = create_punge_obj(
-        //     video,
-        //     youtube_data.clone(),
-        //     String::from("None"),
-        //     jpg,
-        //     mp3,
-        //     jpg_file,
-        //     details.video_id,
-        //     details.length_seconds.parse::<u32>().unwrap(),
-        //     order,
-        // )
-        // .await?;
-        // info!("updating: {}", &obj.title);
-        // add_to_main(obj)?;
         youtube_data
-    } else if description_timestamp_check(details.description.as_str()) {
-        // how is this meant to be done ??
-        let (album, auth) = if details.title.contains(" - ") {
-            let i = details.title.split(" - ").collect_vec();
-            (i[0].to_string(), i[0].to_string())
-        } else {
-            let album = details.title.clone();
-            let auth = details.author.unwrap().name;
-            (album, auth)
-        };
-        let yt_data = YouTubeData {
-            title: String::from("no title here :)"),
-            author: auth,
-            album,
-        };
-        // SPECIAL CASE TODO
-        // let temp_punge_obj = create_punge_obj(
-        //     video.clone(),
-        //     yt_data.clone(),
-        //     String::from("none"),
-        //     jpg.clone(),
-        //     mp3.clone(),
-        //     jpg_file,
-        //     details.video_id.clone(),
-        //     details.length_seconds.parse::<u32>().unwrap(),
-        //     order,
-        // );
-        // let punge_iter = sep_video::separate(
-        //     details.description,
-        //     temp_punge_obj.await.unwrap(),
-        //     mp3.clone(),
-        //     details.length_seconds.parse::<usize>().unwrap(),
-        //     order,
-        // );
-        // for sub_item in punge_iter {
-        //     add_to_main(sub_item)?;
-        // }
-        yt_data
-    // } else if playlist_title.is_some() {
     } else if details.description.starts_with("Provided") {
         // #2 autogens
         // no check for playlist_title, since it doesnt matter for this
@@ -330,7 +342,6 @@ pub fn create_punge_music_obj(
     jpg_file: String,
     vid_id: String,
     vid_length: u32, // pass in this and vid_id to avoid calling .await unnecessarily
-    order: usize,    // tells us where in 'main' the object sits
 ) -> PungeMusicObject {
     // downloads the video, thumbnail
     // creates the punge obj for further processing if needed (like one song -> whole album)
@@ -356,7 +367,7 @@ pub fn create_punge_music_obj(
         plays: 0,
         weight: 0,
         threshold: crate::db::utilities::calc_thres(vid_length as usize) as u16,
-        order,
+        order: 0,
     };
     obj
 }
@@ -395,6 +406,9 @@ pub fn init_download<'a>(
                 "jpg",
                 "--newline",
                 "--progress",
+                "--extractor-args",
+                "youtube:player-client=web_embedded",
+                "-v",
             ])
             .stdout(Stdio::piped()) // required or stdout is None
             .spawn()
@@ -415,16 +429,41 @@ pub fn init_download<'a>(
             .await
             .map_err(|e| AppError::YoutubeError(e.to_string()))
             .unwrap();
+        // check to ensure the file actually exists, we can check for a few alt file formats that youtube sometimes throws at us
 
         if status.success() {
             // it ran successfully, now we can convert to mp3
+            let mut candidate: String = String::from("opus");
+            if !Path::new(&temp_path).exists() {
+                warn!("The file path is not found, will iter over dir and replace it",);
+                for entry in std::fs::read_dir("./").unwrap() {
+                    let entry = entry.unwrap();
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    let Some(ext) = entry
+                        .path()
+                        .extension()
+                        .map(|e| e.to_string_lossy().into_owned())
+                    else {
+                        continue;
+                    };
+                    if name.starts_with(&id) && ext != String::from("jpg") {
+                        warn!("couldn't find opus file path, gonna try: {}", &name);
+                        candidate = name
+                    }
+                }
+            }
             sender
                 .send(ProgramCommands::YouTubeDownloadProgress("50".to_string())) // meaning we are 50% done cause we've downloaded it!
                 .await;
             let mut ffmpeg_cmd = Command::new("ffmpeg.exe")
                 .args([
                     "-i",
-                    &format!("{}.opus", &temp_path),
+                    &format!(
+                        "{}.{}",
+                        &temp_path,
+                        // default
+                        candidate
+                    ),
                     "-vn",
                     "-c:a",
                     "libmp3lame",
@@ -432,12 +471,13 @@ pub fn init_download<'a>(
                     "192K",
                     &output_path,
                 ])
-                .stdout(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
                 .spawn()
                 .map_err(|e| AppError::FfmpegError(e.to_string()))
                 .unwrap();
-            if let Some(stdout) = ffmpeg_cmd.stdout.take() {
-                let mut line = BufReader::new(stdout).lines();
+            if let Some(stderr) = ffmpeg_cmd.stderr.take() {
+                let mut line = BufReader::new(stderr).lines();
                 while let Some(line) = line
                     .next_line()
                     .await
@@ -451,10 +491,31 @@ pub fn init_download<'a>(
             }
             // copy the jpg path to the correct location
             match std::fs::copy(format!("./{}.jpg", &id), jpg_path) {
-                Ok(t) => Ok(()),
-                Err(e) => Err(AppError::FileError(e.to_string())),
+                Ok(_t) => {
+                    sender
+                        .send(ProgramCommands::YouTubePathReturn(
+                            candidate,
+                            jpg_path.to_string(),
+                        ))
+                        .await;
+                    Ok(())
+                } // return
+                Err(e) => {
+                    sender
+                        .send(ProgramCommands::YouTubeDownloadFinished(Err(
+                            AppError::FileError(format!("Failure to copy file {:?}", e)),
+                        )))
+                        .await;
+
+                    Err(AppError::FileError(e.to_string()))
+                }
             }
         } else {
+            sender
+                .send(ProgramCommands::YouTubeDownloadFinished(Err(
+                    AppError::YoutubeError(format!("failed to download: {:?}", status)),
+                )))
+                .await;
             Err(AppError::YoutubeError("Unable to download...".to_string()))
         }
     })
@@ -526,32 +587,67 @@ fn description_timestamp_check(desc: &str) -> bool {
     }
 }
 
-pub async fn insert_obj_and_cleanup(obj: PungeMusicObject) -> Result<(), AppError> {
-    let id = &obj.uniqueid;
-    let jpg_path = format!("./{}.jpg", &id);
-    let opus_path = format!("./{}.opus", &id);
-    let db_add = add_to_main(obj);
-    match db_add {
-        Ok(t) => {
-            // we can remove the files from the root of the directory
-            for path in [jpg_path, opus_path].iter() {
-                let path_try_remove = std::fs::remove_file(path);
-                match path_try_remove {
-                    Ok(t) => {
-                        info!("old file successfully removed: {}", &path)
-                    }
-                    Err(e) => {
-                        warn!("old path unable to be removed: {}", &path)
-                    }
-                }
+pub fn cleanup_temp_files(old_mp3: &str, old_jpg: &str) {
+    for path in [old_mp3, old_jpg].iter() {
+        match std::fs::remove_file(path) {
+            Ok(t) => {
+                info!("{} removed successfully", &path);
             }
-            Ok(())
-        }
-        Err(e) => {
-            warn!("Error adding into main");
-            return Err(AppError::DatabaseError(DatabaseErrors::Other(
-                e.to_string(),
-            )));
+            Err(e) => {
+                warn!("failed to remove path: {}\n:{:?}", &path, e);
+            }
         }
     }
+}
+
+// pub async fn insert_obj_and_cleanup(obj: PungeMusicObject) -> Result<(), AppError> {
+//     let id = &obj.uniqueid;
+//     let jpg_path = format!("./{}.jpg", &id);
+//     let opus_path = format!("./{}.opus", &id); // not always an opus TODO
+//     println!("{:?}", &obj);
+//     let db_add = add_to_main(obj);
+//     match db_add {
+//         Ok(t) => {
+//             // we can remove the files from the root of the directory
+//             for path in [jpg_path, opus_path].iter() {
+//                 let path_try_remove = std::fs::remove_file(path);
+//                 match path_try_remove {
+//                     Ok(t) => {
+//                         info!("old file successfully removed: {}", &path)
+//                     }
+//                     Err(e) => {
+//                         warn!("old path unable to be removed: {}", &path)
+//                     }
+//                 }
+//             }
+//             Ok(())
+//         }
+//         Err(e) => {
+//             warn!("Error adding into main: {e}");
+//             return Err(AppError::DatabaseError(DatabaseErrors::Other(
+//                 e.to_string(),
+//             )));
+//         }
+//     }
+// }
+
+pub async fn insert_playlist_and_cleanup(obj_list: Vec<PungeMusicObject>) -> Result<(), AppError> {
+    let conn = Connection::open("main.db")?;
+    for obj in obj_list {
+        debug!(
+            "Inserting from split up youtube video, title: {}",
+            &obj.title
+        );
+        conn.execute("INSERT INTO \"main\" (title, author, album, features, length, savelocationmp3,\
+                    savelocationjpg, datedownloaded, lastlistenedto, ischild, uniqueid, plays, weight, threshold, user_order)\
+                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, (select count(*) from main))",
+                 params![obj.title, obj.author, obj.album, obj.features, obj.length, obj.savelocationmp3,
+                 obj.savelocationjpg, obj.datedownloaded, obj.lastlistenedto, obj.ischild, obj.uniqueid,
+                 obj.plays, obj.weight, obj.threshold])?;
+        conn.execute(
+        "UPDATE metadata SET songcount = songcount + 1, totaltime = totaltime + ? WHERE playlist_id = \"main\"",
+        params![obj.length],
+    )?;
+    }
+    Ok(())
 }

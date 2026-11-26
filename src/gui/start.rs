@@ -14,7 +14,7 @@ use crate::player::player_cache;
 use crate::player::sort::get_values_from_db;
 use crate::types::{
     AppError, Config, ConfigLoopData, DiscordData, Moveable, MusicData, MusicLoopData, ShuffleType,
-    UserPlaylist,
+    UserPlaylist, YouTubeReturn,
 };
 use crate::utils::backup::create_backup;
 use crate::utils::cache;
@@ -27,6 +27,7 @@ use iced::Subscription;
 use iced::{Element, Length, Task, Theme};
 use itertools::Itertools;
 use log::{debug, error, info, warn};
+use regex::Regex;
 use simplelog::{CombinedLogger, TermLogger, WriteLogger};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -91,6 +92,8 @@ pub struct App {
     pub user_playlists: HashMap<String, UserPlaylist>,
     // table_content: Vec<RowData>, // pls list widget for 0.14...
     table_content: crate::gui::widgets::list::Content<RowData>,
+    // ffmpeg time is used to determine how much longer is left for an ffmpeg conversion. handy when doing a massive file
+    ffmpeg_time: u32,
 }
 
 impl Default for App {
@@ -185,6 +188,7 @@ impl Default for App {
                     })
                     .collect()
             },
+            ffmpeg_time: 0,
         }
     }
 }
@@ -346,20 +350,8 @@ impl App {
                     self.download_page
                         .download_feedback
                         .push(format!("Download started on {}", &link));
-                    // Task::perform(
-                    //     download_interface(
-                    //         link.clone(),
-                    //         None,
-                    //         self.user_playlists["main"].songcount,
-                    //     ),
-                    //     |yt_data| ProgramCommands::AddToDownloadFeedback(link, yt_data),
-                    // )
                     Task::sip(
-                        download_vid_to_punge(
-                            link.clone(),
-                            None,
-                            self.user_playlists["main"].songcount,
-                        ),
+                        download_vid_to_punge(link.clone(), None),
                         |line| line,
                         |f| ProgramCommands::YouTubeDownloadFinished(f),
                     )
@@ -372,6 +364,7 @@ impl App {
             }
             ProgramCommands::PlaylistResults(link, playlist_or_err) => {
                 if playlist_or_err.is_err() {
+                    warn!("error getting playlist info: {:?}", &playlist_or_err);
                     self.download_page
                         .download_feedback
                         .push(format!("Download failed!: {}", link));
@@ -425,35 +418,151 @@ impl App {
                 self.media_page.download_feedback.push(val);
                 Task::none()
             }
-            ProgramCommands::YouTubeDownloadStarted => {
-                println!("placeholder");
-                Task::none()
-            }
             ProgramCommands::YouTubeDownloadProgress(string) => {
-                println!("download status: {}", &string);
-                println!("\n\n");
+                // there are a few "stages" the string info will go through
+                // [youtube] - only a few, is very quick, only about 5%
+                // [info] - downloads the thumbnail and other basic stuff, 10%?
+                // [download] - downloads the actual audio
+                // we receive the "50" string here
+                // we also convert it via ffmpeg here
+                match &string[1..2] {
+                    // will be a unique string based on the above mentions
+                    "i" => {
+                        self.download_page.download_progress = 10.0;
+                        info!("download progress set to 5 {}", &string);
+                    }
+                    "y" => {
+                        self.download_page.download_progress = 5.0;
+                        info!("download progress set to 10 {}", &string);
+                    }
+                    "d" => {
+                        // [download]   0.0%
+                        // regex capture for the numbers:
+                        let re = Regex::new(r"(\d+\.?\d*)%").unwrap();
+                        if let Some(cap) = re.captures(&string) {
+                            info!("trying to extract number from {}: {:?}", &string, &cap[1]);
+
+                            let as_num: Result<f32, _> = cap[1].parse();
+                            match as_num {
+                                Ok(t) => {
+                                    if t == 0.0 {
+                                        info!("download beting at to 15!");
+                                        self.download_page.download_progress = 15.0;
+                                        return Task::none();
+                                    }
+                                    let n = (t / 2.0) + 15.0;
+                                    info!("setting the download equal to: {n}");
+                                    self.download_page.download_progress = n;
+                                }
+                                Err(e) => {
+                                    // some weird case where it fails idk it was happening before, just ignore it lowkey
+                                    return Task::none();
+                                }
+                            }
+
+                            // download progress parsed here does not really equal the actual progress
+                        }
+                    }
+                    "5" => {
+                        self.download_page.download_progress = 70.0;
+                        info!("setting download progress equal to 70...");
+                    } // this is when we begin converting it...
+                    _ => {
+                        if string.len() < 5 {
+                            // ignore !!
+                            return Task::none();
+                        }
+                        if &string[0..5] == "full:" {
+                            // there is also one like that will print out the total duration, and we can determine the estiamte time left if we capture that!
+                            let re =
+                                Regex::new(r"Duration:\s*(\d{2}):(\d{2}):(\d{2}\.\d+)").unwrap(); // gotta love ai cause i never have to write regex again
+                            if let Some(capture) = re.captures(&string) {
+                                let hours: u32 = capture[1].parse().unwrap();
+                                let minutes: u32 = capture[2].parse().unwrap();
+                                let seconds: u32 = capture[3].parse().unwrap();
+                                self.ffmpeg_time = hours * 3600 + minutes * 60 + seconds;
+                            }
+                            self.download_page.download_progress = 70.0;
+                        } else if &string[0..5] == "size=" {
+                            // this is when ffmpeg tells us the status (alongside with the duration it tells us beforehand, captured above)
+                            let eq: Vec<&str> = string.split("=").collect();
+                            let time: Vec<&str> = eq[2][0..8].split(":").collect();
+                            let seconds = time[0].parse::<u32>().unwrap() * 3600
+                                + time[1].parse::<u32>().unwrap() * 60
+                                + time[2].parse::<u32>().unwrap();
+                            self.download_page.download_progress =
+                                ((seconds / self.ffmpeg_time * 100) as f32) * 0.3 + 70.0;
+                            info!(
+                                "setting download progress to: {} from the funny calc",
+                                self.download_page.download_progress
+                            );
+                        }
+
+                        info!(
+                            "anything else not captured here: {}\nfull: {}",
+                            &string[1..2],
+                            &string
+                        );
+                    } // ignore anything else
+                }
+                info!("other stauts captured: {}", &string);
 
                 Task::none()
             }
             ProgramCommands::YouTubeDownloadFinished(result) => {
+                self.ffmpeg_time = 0; // reset!!
                 match result {
                     Ok(punge_obj) => {
-                        self.download_page.download_progress = 100.0;
-                        println!("downloaded!");
-                        Task::perform(
-                            crate::yt::interface::insert_obj_and_cleanup(punge_obj),
-                            |res| match res {
-                                Ok(t) => ProgramCommands::Debug, // return to and improve ig
-                                Err(e) => ProgramCommands::Debug,
-                            },
-                        )
+                        match punge_obj {
+                            YouTubeReturn::Multiple(t) => {
+                                // important to know:
+                                // when we receive the list of songs, their "order" value needs to be added with the current song count, as it is not known until we're gonna insert
+                                // well do somthing here
+                                self.refresh_playlist(); // would make a lot of sense to only do this on the last one...
+                                Task::perform(
+                                    crate::yt::interface::insert_playlist_and_cleanup(t),
+                                    |_| ProgramCommands::Debug,
+                                )
+                            }
+                            YouTubeReturn::Single(e) => {
+                                self.download_page.download_progress = 100.0;
+                                println!("downloaded!");
+                                self.download_page
+                                    .download_feedback
+                                    .push(format!("{} - {} downloaded", e.title, e.author));
+                                self.refresh_playlist();
+                                self.download_page.download_progress = 0.0;
+                                Task::perform(crate::db::insert::add_to_main(e), |res| match res {
+                                    Ok(t) => ProgramCommands::Debug, // return to and improve ig
+                                    Err(e) => ProgramCommands::Debug,
+                                })
+                            }
+                        }
                     }
                     Err(e) => {
-                        println!("error downloading!!");
+                        warn!("error downloading!!: {:?}", e);
                         Task::none()
                         // what we should actually do is cleanup the existing files
                     }
                 }
+            }
+            ProgramCommands::YouTubePathReturn(old_audio_path, jpg) => {
+                // we delete the old audio file hiding in ./{youtube_id}
+                // we dunno if it is .opus, .webm, .mpa, mp4... so old_audio_path tells us
+                info!("trying to remove {}", &jpg);
+                let _ = std::fs::remove_file(jpg); // we'll just ignore this...
+                match std::fs::remove_file(&old_audio_path) {
+                    Ok(_) => {
+                        info!("file removed successfully!");
+                    }
+                    Err(e) => {
+                        warn!("failed to remove old path: {e}\n{old_audio_path}");
+                        self.download_page
+                            .download_feedback
+                            .push("Failure removing old path...".to_string())
+                    }
+                };
+                Task::none()
             }
             ProgramCommands::SearchYouTube(str) => {
                 // should *in theory* get rid of the images in memory so there is no problem deleteing them from the

@@ -35,7 +35,9 @@ pub async fn content_to_text(
     for result in results {
         match result {
             SearchResult::Video(vid) => {
-                crate::utils::image::get_raw_thumbnail_from_link(&vid.id, "./img/temp/").unwrap();
+                crate::utils::image::get_raw_thumbnail_from_link(&vid.id, "./img/temp/")
+                    .await
+                    .unwrap();
                 let n = YouTubeSearchResult {
                     title: vid.title.clone(),
                     author: vid.channel.name.clone(),

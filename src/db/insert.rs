@@ -2,22 +2,22 @@ use crate::types::{DatabaseErrors, PungeMusicObject, UserPlaylist};
 use log::{debug, info};
 use rusqlite::{params, Connection};
 
-pub fn add_to_main(music_obj: PungeMusicObject) -> Result<(), DatabaseErrors> {
-    let conn = Connection::open("main.db")?;
-    info!("Adding into main!");
-    conn.execute("INSERT INTO \"main\" (title, author, album, features, length, savelocationmp3,\
+pub async fn add_to_main(music_obj: PungeMusicObject) -> Result<(), DatabaseErrors> {
+    info!("Adding into main!, {:?}", music_obj);
+    let conn = Connection::open("main.db").unwrap();
+    conn.execute("INSERT INTO main (title, author, album, features, length, savelocationmp3,\
                     savelocationjpg, datedownloaded, lastlistenedto, ischild, uniqueid, plays, weight, threshold, user_order)\
                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, (select count(*) from main))",
                  params![music_obj.title, music_obj.author, music_obj.album, music_obj.features, music_obj.length, music_obj.savelocationmp3,
                  music_obj.savelocationjpg, music_obj.datedownloaded, music_obj.lastlistenedto, music_obj.ischild, music_obj.uniqueid,
-                 music_obj.plays, music_obj.weight, music_obj.threshold])?;
+                 music_obj.plays, music_obj.weight, music_obj.threshold]).map_err(|e| {format!("error inserting: {:?}", e)})?;
     // untested... should work..?
     conn.execute(
         "UPDATE metadata SET songcount = songcount + 1, totaltime = totaltime + ? WHERE playlist_id = \"main\"",
         params![music_obj.length],
-    )?;
+    ).map_err(|e| format!("error updating metadata: {:?}", e))?;
     conn.close()
-        .map_err(|e| DatabaseErrors::FromSqlError(format!("{:?}", e.0)))?;
+        .map_err(|e| DatabaseErrors::Other(format!("{:?}", e.0)))?;
     Ok(())
 }
 

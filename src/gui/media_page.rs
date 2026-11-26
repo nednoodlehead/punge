@@ -162,131 +162,128 @@ async fn download_insta(
     // --no-video-thumbnails --no-captions --no-metadata-json
     // links look like: https://www.instagram.com/p/123456789 10 11
     let split_str = link.split('/').collect_vec();
+    debug!("download started.");
     let process = std::process::Command::new("instaloader")
         .args([
             "--filename-pattern={shortcode}",
             // format!("--dirname-pattern={}", download_dir).as_str(),
-            "--",
-            format!("-{}", split_str[4]).as_str(),
-            "--no-video-thumbnails", // tbh we dont really care about the rest..
+            "--no-video-thumbnails",
             "--no-captions",
             "--no-metadata-json",
-            "--no-metadata-txt",
             "--no-compress-json",
+            "--", // end of options: everything below is a target
         ])
+        .arg(format!("-{}", split_str[4])) // `-SHORTCODE` = download a single post
+        .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap()
-        .wait_with_output();
-    debug!("Started insta download");
+        .wait_with_output()
+        .unwrap();
+    debug!("download done?");
     // this needs to block?
     // we also need to check for multiple downloads. They can be a collection of jpgs / mp4
     // we can either check the number of files in the directory (should be n * 4) or do a collection of match checks
     // but how do we tell a thumbnail of a video vs a regular photo? Should we just scan for all jpgs & mp4s and move them all !?
     // should probably do some testing for this...
-    match process {
-        Ok(_) => {
-            info!("download seemed to work fine. downloadir={}", &download_dir);
-            let dir_iter = std::fs::read_dir(format!("./-{}/", &split_str[4])).unwrap();
-            match mp3_4 {
-                ".mp3" => {
-                    debug!(".mp3 detected in the user choice");
-                    for path in dir_iter {
-                        let name = path.unwrap().file_name().into_string().unwrap();
-                        debug!("looking for: {}", &name);
-                        // i guess for the insance of multiple slides,
-                        if name.ends_with(".jpg") {
-                            let src_file = format!("./-{}/{}", split_str[4], &name);
-                            let f = std::fs::OpenOptions::new()
-                                .write(true)
-                                .open(&src_file)
-                                .unwrap();
-                            match f.set_modified(std::time::SystemTime::now()) {
-                                Err(e) => {
-                                    warn!(
-                                        "Unable to reset modified date for downloaded content ({}): {}",
-                                        e, &src_file
-                                    );
-                                }
-                                Ok(t) => {
-                                    info!("Reset modified date successfully for: {}", &src_file);
-                                }
+    if process.status.success() {
+        info!("download seemed to work fine. downloadir={}", &download_dir);
+        info!("trying to read: {}", format!("./-{}/", &split_str[4]));
+        let dir_iter = std::fs::read_dir(format!("./-{}/", &split_str[4])).unwrap();
+        match mp3_4 {
+            ".mp3" => {
+                debug!(".mp3 detected in the user choice");
+                for path in dir_iter {
+                    let name = path.unwrap().file_name().into_string().unwrap();
+                    debug!("looking for: {}", &name);
+                    // i guess for the insance of multiple slides,
+                    if name.ends_with(".jpg") {
+                        let src_file = format!("./-{}/{}", split_str[4], &name);
+                        let f = std::fs::OpenOptions::new()
+                            .write(true)
+                            .open(&src_file)
+                            .unwrap();
+                        match f.set_modified(std::time::SystemTime::now()) {
+                            Err(e) => {
+                                warn!(
+                                    "Unable to reset modified date for downloaded content ({}): {}",
+                                    e, &src_file
+                                );
                             }
-                            let dst_file = format!("{}/{}", &download_dir, &name);
-                            debug!("moving {} to {}", &src_file, &dst_file);
-                            match std::fs::copy(src_file, dst_file) {
-                                Ok(_) => info!("the jpg copied fine"),
-                                Err(e) => {
-                                    warn!("failure copying jpg to destination, abortintg: {:?}", e);
-                                    return Err(AppError::FileError(
-                                        "Failure moving jpg to destiation".to_string(),
-                                    ));
-                                }
+                            Ok(t) => {
+                                info!("Reset modified date successfully for: {}", &src_file);
+                            }
+                        }
+                        let dst_file = format!("{}/{}", &download_dir, &name);
+                        debug!("moving {} to {}", &src_file, &dst_file);
+                        match std::fs::copy(src_file, dst_file) {
+                            Ok(_) => info!("the jpg copied fine"),
+                            Err(e) => {
+                                warn!("failure copying jpg to destination, abortintg: {:?}", e);
+                                return Err(AppError::FileError(
+                                    "Failure moving jpg to destiation".to_string(),
+                                ));
                             }
                         }
                     }
-                    debug!("removing directory!!: ./-{}", split_str[4]);
-                    std::fs::remove_dir_all(format!("./-{}", split_str[4])).unwrap();
-                    return Ok(format!("{} downloaded!!", split_str[4]));
                 }
-                ".mp4" => {
-                    debug!(".mp4 detected in the user choice");
-                    for path in dir_iter {
-                        let name = path.unwrap().file_name().into_string().unwrap();
-                        // i guess for the insance of multiple slides,
-                        if name.ends_with(".mp4") {
-                            let src_file = format!("./-{}/{}", split_str[4], &name);
-                            let f = std::fs::OpenOptions::new()
-                                .write(true)
-                                .open(&src_file)
-                                .unwrap();
-                            match f.set_modified(std::time::SystemTime::now()) {
-                                Err(e) => {
-                                    warn!(
-                                        "Unable to reset modified date for downloaded content ({}): {}",
-                                        e, &src_file
-                                    );
-                                }
-                                Ok(t) => {
-                                    info!("Reset modified date successfully for: {}", &src_file);
-                                }
-                            }
-                            let dst_file = format!("{}/{}", &download_dir, &name);
-                            debug!("moving {} to {}", &src_file, &dst_file);
-                            match std::fs::copy(&src_file, &dst_file) {
-                                Ok(_) => {
-                                    info!(
-                                        "file copied successfully {} -> {}",
-                                        &src_file, &dst_file
-                                    );
-                                }
-                                Err(e) => {
-                                    info!("File could not be copied. Likely was not able to be downloaded. {:?}", e);
-                                    return Err(AppError::FileError("The file could not be moved from it's temporary location. view logs for more info".to_string()));
-                                }
-                            };
-                        }
-                    }
-                    debug!("removing directory!!: ./-{}", split_str[4]);
-                    match std::fs::remove_dir_all(format!("./-{}", split_str[4])) {
-                        Ok(_) => info!("directly removed successfully"),
-                        Err(e) => {
-                            info!("directory coudld not be removed: {:?}", e);
-                            return Err(AppError::FileError(format!(
-                                "The directory could not be removed ({}) {:?} ",
-                                split_str[4], e,
-                            )));
-                        }
-                    }
-                    return Ok(format!("{} downloaded!!", split_str[4]));
-                }
-                _ => return Err(AppError::FileError("How did we get here?".to_string())),
+                debug!("removing directory!!: ./-{}", split_str[4]);
+                std::fs::remove_dir_all(format!("./-{}", split_str[4])).unwrap();
+                return Ok(format!("{} downloaded!!", split_str[4]));
             }
+            ".mp4" => {
+                debug!(".mp4 detected in the user choice");
+                for path in dir_iter {
+                    let name = path.unwrap().file_name().into_string().unwrap();
+                    // i guess for the insance of multiple slides,
+                    if name.ends_with(".mp4") {
+                        let src_file = format!("./-{}/{}", split_str[4], &name);
+                        let f = std::fs::OpenOptions::new()
+                            .write(true)
+                            .open(&src_file)
+                            .unwrap();
+                        match f.set_modified(std::time::SystemTime::now()) {
+                            Err(e) => {
+                                warn!(
+                                    "Unable to reset modified date for downloaded content ({}): {}",
+                                    e, &src_file
+                                );
+                            }
+                            Ok(t) => {
+                                info!("Reset modified date successfully for: {}", &src_file);
+                            }
+                        }
+                        let dst_file = format!("{}/{}", &download_dir, &name);
+                        debug!("moving {} to {}", &src_file, &dst_file);
+                        match std::fs::copy(&src_file, &dst_file) {
+                            Ok(_) => {
+                                info!("file copied successfully {} -> {}", &src_file, &dst_file);
+                            }
+                            Err(e) => {
+                                info!("File could not be copied. Likely was not able to be downloaded. {:?}", e);
+                                return Err(AppError::FileError("The file could not be moved from it's temporary location. view logs for more info".to_string()));
+                            }
+                        };
+                    }
+                }
+                debug!("removing directory!!: ./-{}", split_str[4]);
+                match std::fs::remove_dir_all(format!("./-{}", split_str[4])) {
+                    Ok(_) => info!("directly removed successfully"),
+                    Err(e) => {
+                        info!("directory coudld not be removed: {:?}", e);
+                        return Err(AppError::FileError(format!(
+                            "The directory could not be removed ({}) {:?} ",
+                            split_str[4], e,
+                        )));
+                    }
+                }
+                return Ok(format!("{} downloaded!!", split_str[4]));
+            }
+            _ => return Err(AppError::FileError("How did we get here?".to_string())),
         }
-        Err(e) => {
-            return Err(AppError::FileError(format!(
-                "instaloader error: {:?}, is it on your path?",
-                e
-            )))
-        }
+    } else {
+        warn!("fail. {:?}", String::from_utf8_lossy(&process.stderr));
+        return Err(AppError::FileError(format!(
+            "instaloader error: , is it on your path?",
+        )));
     }
 }

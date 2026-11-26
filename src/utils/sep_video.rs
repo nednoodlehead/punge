@@ -5,23 +5,24 @@ use chrono::Local;
 use itertools::Itertools;
 use log::{debug, info};
 use regex::Regex;
+use rusty_ytdl::VideoDetails;
 use std::collections::HashMap;
 use std::fs;
 use std::process::Command;
 
 pub fn separate(
-    description: String,
+    details: &VideoDetails,
     obj: PungeMusicObject,
     mp3_dir: String,
-    length: usize,
-    starting_order: usize, // if the video was one song, what number would it be:
+    length: u32,
 ) -> Vec<PungeMusicObject> {
     // vec of paths to files
     // path: path to the modified mp3 file. the files will be placed in the dir, and this file removed
     // timestamps: timestamps in <seconds song begins at, title of song>
     // dir: directory that the mp3 sits in. We could derive it from obj.savelocationmp3, but that would be a lot of work (split by / or \\)?
     let mut ret_vec: Vec<PungeMusicObject> = Vec::new();
-    let map = generate_map(description);
+    let map = generate_map(details.description.clone());
+    info!("map: {:?} total_len: {}", &map, length);
     let timestamp_map = hash_to_vec_ordered(map, length);
     // TODO streamline this, we are converting frmo timestamp -> string -> usize. go timestamp -> usize
     let length_map = get_length_from_timestamp(timestamp_map.clone());
@@ -72,18 +73,20 @@ pub fn separate(
             threshold: crate::db::utilities::calc_thres(crate::utils::time::time_to_sec(
                 &length_map[count].clone(),
             ) as usize) as u16,
-            order: starting_order + count, // each value needs to be +1 on the last.
+            order: 0, // we will decide the actual order from yt:interface:insert_playlist_and_cleanup.
         };
         ret_vec.push(new_obj)
     }
     // remove orignal 1 upload file
-    fs::remove_file(obj.savelocationmp3).unwrap();
+    // this file does not exist yet... need 2 delete later...
+    // fs::remove_file(obj.savelocationmp3).unwrap();
+
     ret_vec
 }
 
 pub fn hash_to_vec_ordered(
     map: HashMap<String, String>,
-    total_len: usize,
+    total_len: u32,
 ) -> Vec<(String, String, String)> {
     // point of this function is to turn the start time and name into start time, end time, title, length
     let mut key_order: Vec<&String> = map.keys().collect();
@@ -135,6 +138,17 @@ pub fn generate_map(description: String) -> HashMap<String, String> {
 fn fix_timestamp(timestamp: &str) -> String {
     // adding 00: if there is not a hh portion of hh:mm:ss
     let mut new_stamp = String::new();
+
+    info!(
+        "fixing timestamp: {}, len: {}",
+        &timestamp,
+        &timestamp.len()
+    );
+    // we need to check if the timestamp looks like: 9:10, becuase when it tries to sort timestamps later, it will sort them out of order
+    // so we change it to be like: 00:09:10. so when it looks at that and one like: 00:12:43, it gets it right
+    if timestamp.len() == 4 {
+        return format!("00:0{}", timestamp);
+    }
     if timestamp.len() != 8 {
         new_stamp += "00:"
     }
@@ -144,6 +158,7 @@ fn fix_timestamp(timestamp: &str) -> String {
 
 // pass in the two timestamps (starts at, ends at, and title). title is just not used
 pub fn get_length_from_timestamp(timestamp: Vec<(String, String, String)>) -> Vec<String> {
+    debug!("original timestamp to edit: {:?}", &timestamp);
     let mut total_length_seconds = 0; // total seconds of the song. used when the final end time is unknown (last song)
     let mut length_vec: Vec<String> = Vec::new();
     for (start, end, _title) in timestamp {
@@ -153,11 +168,18 @@ pub fn get_length_from_timestamp(timestamp: Vec<(String, String, String)>) -> Ve
         } else {
             timestamp_to_int(end)
         };
+        debug!(
+            "attempting to split video up, removing {} from {} = {}",
+            end,
+            start,
+            (end as i16 - start as i16) // in the instance where it is a negative number..
+        );
         let val = end - start;
         total_length_seconds += val;
-        let ret_val = int_to_timestamp(val);
+        let ret_val = int_to_timestamp(val.try_into().unwrap());
         length_vec.push(ret_val)
     }
+    debug!("returning {:?} from get_length_from_timestamp", &length_vec);
     length_vec
 }
 
@@ -186,7 +208,7 @@ fn timestamp_to_int(timestamp: String) -> usize {
     val
 }
 
-pub fn int_to_timestamp(mut seconds: usize) -> String {
+pub fn int_to_timestamp(mut seconds: u32) -> String {
     // used in decide_youtube as well
     let mut hrs = 0;
     let mut minutes = 0;

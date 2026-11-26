@@ -31,6 +31,12 @@ pub struct PungeMusicObject {
     pub order: usize,
 }
 
+#[derive(Debug, Clone)]
+pub enum YouTubeReturn {
+    Multiple(Vec<PungeMusicObject>),
+    Single(PungeMusicObject),
+}
+
 // new requirement for the data passed into a uh, subscription to have the hash impl
 #[derive(Clone)]
 pub struct Moveable {
@@ -150,14 +156,25 @@ impl fmt::Debug for Playlist {
         )
     }
 }
-
 impl fmt::Debug for PungeMusicObject {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(
-            f,
-            "title: {} author: {} unique: {}",
-            &self.title, self.author, self.uniqueid
-        )
+        f.debug_struct("PungeMusicObject")
+            .field("title", &self.title)
+            .field("author", &self.author)
+            .field("album", &self.album)
+            .field("features", &self.features)
+            .field("length", &self.length)
+            .field("savelocationmp3", &self.savelocationmp3)
+            .field("savelocationjpg", &self.savelocationjpg)
+            .field("datedownloaded", &self.datedownloaded)
+            .field("lastlistenedto", &self.lastlistenedto)
+            .field("ischild", &self.ischild)
+            .field("uniqueid", &self.uniqueid)
+            .field("plays", &self.plays)
+            .field("weight", &self.weight)
+            .field("threshold", &self.threshold)
+            .field("order", &self.order)
+            .finish()
     }
 }
 
@@ -173,6 +190,12 @@ pub enum DatabaseErrors {
     FromSqlError(String),
     #[error("All other db errors")]
     Other(String),
+}
+
+impl From<String> for DatabaseErrors {
+    fn from(s: String) -> Self {
+        DatabaseErrors::Other(s)
+    }
 }
 
 #[derive(Debug, Clone)]
