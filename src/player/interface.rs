@@ -1,9 +1,8 @@
 
 use crate::player::player_cache::{fetch_cache, Cache};
-use crate::types::PungeMusicObject;
-use rand;
-use rand::seq::SliceRandom;
-use rodio::{Decoder, OutputStream, Sink, Source};
+use crate::player::sort::apply_shuffle;
+use crate::types::{PungeMusicObject, ShuffleType};
+use rodio::{Decoder, OutputStream, Sink};
 use std::fs::File;
 use std::io::BufReader;
 use chrono::Local;
@@ -32,15 +31,14 @@ impl std::fmt::Debug for MusicPlayer {
 }
 
 impl MusicPlayer {
-    pub fn new(mut list: Vec<PungeMusicObject>) -> MusicPlayer {
+    pub fn new(mut list: Vec<PungeMusicObject>, shuffle_type: ShuffleType) -> MusicPlayer {
         // Music player and the song that will be used to update the gui
         let cache: Cache = fetch_cache();
         let (_stream, stream_handle) = OutputStream::try_default().unwrap();
         let sink = Sink::try_new(&stream_handle).unwrap();
         sink.set_volume(cache.volume);
         if cache.shuffle {
-            let mut rng = rand::thread_rng();
-            list.shuffle(&mut rng);
+            list = apply_shuffle(list, shuffle_type);
         }
 
         let count = list

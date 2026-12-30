@@ -2,7 +2,7 @@
 // there are also 2 main sorts, one sorts author / title, the other sorts album (if album sort is choosen as best match for user input, shuffle = false, count = first song of the album)
 // quite inspired by helix's regex
 use crate::db::fetch::{get_all_from_playlist, get_all_main};
-use crate::types::{AppError, PungeMusicObject};
+use crate::types::{AppError, PungeMusicObject, ShuffleType};
 use log::debug;
 use rand::seq::SliceRandom;
 
@@ -127,23 +127,163 @@ pub fn regular_shuffle(grabbed: Vec<PungeMusicObject>) -> Vec<PungeMusicObject> 
     grabbed
 }
 
-pub fn cluster_shuffle(grabbed: Vec<PungeMusicObject>) -> Vec<PungeMusicObject> {
+pub fn cluster_shuffle(mut grabbed: Vec<PungeMusicObject>) -> Vec<PungeMusicObject> {
     // sort of like weighted shuffle, but the 'weight' in this case is just based off the order
-    // this is literally just taken from that, nevermind the ordering on weight part.
-    let mut grabbed = grabbed.clone();
     let len = grabbed.len();
+    if len <= 1 {
+        return grabbed;
+    }
     let mut rng = rand::thread_rng();
-    let mut new = vec![];
-    // funny edge case lol
-    if grabbed.len() < 7 {
-        grabbed
-    } else {
-        for chunk in grabbed.chunks_mut(len / 6) {
-            chunk.shuffle(&mut rng);
-            for k in chunk {
-                new.push(k.to_owned())
+    // Split into up to 6 balanced clusters while ensuring each cluster has >= 2 songs.
+    let num_clusters = (len / 3).clamp(1, 6);
+    let base = len / num_clusters;
+    let rem = len % num_clusters;
+    let mut start = 0;
+    for i in 0..num_clusters {
+        let size = base + usize::from(i < rem);
+        grabbed[start..start + size].shuffle(&mut rng);
+        start += size;
+    }
+    grabbed
+}
+
+pub fn apply_shuffle(
+    grabbed: Vec<PungeMusicObject>,
+    shuffle_type: ShuffleType,
+) -> Vec<PungeMusicObject> {
+    match shuffle_type {
+        ShuffleType::Regular => regular_shuffle(grabbed),
+        ShuffleType::WeightBias => shuffle_weight_bias(grabbed),
+        ShuffleType::Cluster => cluster_shuffle(grabbed),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::NaiveDate;
+    use std::collections::HashSet;
+
+    fn make_songs(count: usize) -> Vec<PungeMusicObject> {
+        let date = NaiveDate::from_ymd_opt(2024, 1, 1).unwrap();
+        (0..count)
+            .map(|i| PungeMusicObject {
+                title: format!("Title {i}"),
+                author: format!("Author {i}"),
+                album: "Album".to_string(),
+                features: "none".to_string(),
+                length: 180,
+                savelocationmp3: format!("{i}.mp3"),
+                savelocationjpg: format!("{i}.jpg"),
+                datedownloaded: date,
+                lastlistenedto: date,
+                ischild: false,
+                uniqueid: format!("id-{i}"),
+                plays: 0,
+                weight: (count - i) as i16,
+                threshold: 1,
+                order: i,
+            })
+            .collect()
+    }
+
+    fn ids(list: &[PungeMusicObject]) -> Vec<String> {
+        list.iter().map(|s| s.uniqueid.clone()).collect()
+    }
+
+    #[test]
+    fn cluster_shuffle_preserves_elements_and_cluster_locality() {
+        let songs = make_songs(24);
+        let original_ids = ids(&songs);
+
+        let mut saw_different_order = false;
+        for _ in 0..20 {
+            let shuffled = cluster_shuffle(songs.clone());
+            let shuffled_ids = ids(&shuffled);
+            assert_eq!(shuffled_ids.len(), original_ids.len());
+
+            let orig_set: HashSet<_> = original_ids.iter().collect();
+            let shuf_set: HashSet<_> = shuffled_ids.iter().collect();
+            assert_eq!(orig_set, shuf_set);
+
+            for c in 0..6 {
+                let start = c * 4;
+                let end = start + 4;
+                let orig_cluster: HashSet<_> = original_ids[start..end].iter().collect();
+                let shuf_cluster: HashSet<_> = shuffled_ids[start..end].iter().collect();
+                assert_eq!(orig_cluster, shuf_cluster);
+            }
+
+            if shuffled_ids != original_ids {
+                saw_different_order = true;
             }
         }
-        new
+        assert!(saw_different_order, "cluster_shuffle never changed song order");
+    }
+
+    #[test]
+    fn cluster_shuffle_shuffles_small_and_medium_playlists() {
+        for len in [0, 1, 5, 7, 10, 11, 13, 17, 18, 25, 31] {
+            let songs = make_songs(len);
+            let original_ids = ids(&songs);
+
+            let mut changed = false;
+            for _ in 0..50 {
+                let shuffled = cluster_shuffle(songs.clone());
+                let shuffled_ids = ids(&shuffled);
+                assert_eq!(shuffled_ids.len(), len);
+                let orig_set: HashSet<_> = original_ids.iter().collect();
+                let shuf_set: HashSet<_> = shuffled_ids.iter().collect();
+                assert_eq!(orig_set, shuf_set);
+                if shuffled_ids != original_ids {
+                    changed = true;
+                }
+            }
+            if len >= 2 {
+                assert!(
+                    changed,
+                    "cluster_shuffle did not shuffle playlist of length {len}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn cluster_shuffle_balances_clusters_without_singletons() {
+        for len in [13, 17, 31] {
+            let songs = make_songs(len);
+            let original_ids = ids(&songs);
+            let num_clusters = (len / 3).clamp(1, 6);
+            let base = len / num_clusters;
+            let rem = len % num_clusters;
+
+            let shuffled = cluster_shuffle(songs);
+            let shuffled_ids = ids(&shuffled);
+
+            let mut start = 0;
+            for i in 0..num_clusters {
+                let size = base + usize::from(i < rem);
+                assert!(size >= 2, "cluster {i} for len {len} had singleton size {size}");
+                let orig_cluster: HashSet<_> = original_ids[start..start + size].iter().collect();
+                let shuf_cluster: HashSet<_> = shuffled_ids[start..start + size].iter().collect();
+                assert_eq!(orig_cluster, shuf_cluster);
+                start += size;
+            }
+        }
+    }
+
+    #[test]
+    fn apply_shuffle_routes_cluster_shuffle() {
+        let songs = make_songs(24);
+        let original_ids = ids(&songs);
+        let shuffled = apply_shuffle(songs, ShuffleType::Cluster);
+        let shuffled_ids = ids(&shuffled);
+        for c in 0..6 {
+            let start = c * 4;
+            let end = start + 4;
+            let orig_cluster: HashSet<_> = original_ids[start..end].iter().collect();
+            let shuf_cluster: HashSet<_> = shuffled_ids[start..end].iter().collect();
+            assert_eq!(orig_cluster, shuf_cluster);
+        }
     }
 }

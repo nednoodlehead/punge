@@ -335,7 +335,7 @@ pub struct YouTubeSearchResult {
     pub link: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Copy)]
+#[derive(Debug, Clone, Serialize, Deserialize, Copy, PartialEq, Eq)]
 pub enum ShuffleType {
     Regular,    // shuffle the list in place
     WeightBias, // order by weight, divide by 6, shuffle in sections, re-enter in sections
@@ -344,17 +344,45 @@ pub enum ShuffleType {
 impl ShuffleType {
     pub fn to_string(&self) -> String {
         match self {
-            ShuffleType::Regular => "Normal shuffle".to_string(),
-            ShuffleType::Cluster => "True random".to_string(),
-            ShuffleType::WeightBias => "Weighted".to_string(),
+            ShuffleType::Regular => "Deck Shuffle".to_string(),
+            ShuffleType::Cluster => "Cluster Shuffle".to_string(),
+            ShuffleType::WeightBias => "Weighted Shuffle".to_string(),
         }
     }
     pub fn from_str(name: &str) -> Self {
         match name {
-            "Deck shuffle" => ShuffleType::Regular,
-            "Cluster Shuffle" => ShuffleType::Cluster,
-            "Weighted Shuffle" => ShuffleType::WeightBias,
+            "Deck Shuffle" | "Deck shuffle" | "Normal shuffle" => ShuffleType::Regular,
+            "Cluster Shuffle" | "True random" => ShuffleType::Cluster,
+            "Weighted Shuffle" | "Weighted" => ShuffleType::WeightBias,
             _ => ShuffleType::Regular, // fail!
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ShuffleType;
+
+    #[test]
+    fn shuffle_type_string_roundtrip() {
+        for variant in [
+            ShuffleType::Regular,
+            ShuffleType::WeightBias,
+            ShuffleType::Cluster,
+        ] {
+            assert_eq!(ShuffleType::from_str(&variant.to_string()), variant);
+        }
+        assert_eq!(ShuffleType::Regular.to_string(), "Deck Shuffle");
+        assert_eq!(ShuffleType::WeightBias.to_string(), "Weighted Shuffle");
+        assert_eq!(ShuffleType::Cluster.to_string(), "Cluster Shuffle");
+        assert_eq!(
+            ShuffleType::from_str("Cluster Shuffle"),
+            ShuffleType::Cluster
+        );
+        assert_eq!(
+            ShuffleType::from_str("Weighted Shuffle"),
+            ShuffleType::WeightBias
+        );
+        assert_eq!(ShuffleType::from_str("Deck Shuffle"), ShuffleType::Regular);
     }
 }

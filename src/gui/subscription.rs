@@ -4,7 +4,6 @@ use crate::player::interface::read_file_from_beginning;
 use crate::player::interface::{self};
 use crate::types::{
     Config, ConfigLoopData, DiscordData, Moveable, MusicData, MusicLoopData, PungeMusicObject,
-    ShuffleType,
 };
 use arc_swap::ArcSwap;
 use discord_rich_presence::{activity, DiscordIpc, DiscordIpcClient};
@@ -113,7 +112,7 @@ pub fn music_loop<'a>(
             };
             // maybe here  we need to get index of last song that was on?
             // send the data to the program
-            let mut music_obj = interface::MusicPlayer::new(items);
+            let mut music_obj = interface::MusicPlayer::new(items, config.load().shuffle_type);
             let (gui_send, mut gui_rec) = tokio::sync::mpsc::unbounded_channel();
             sender
                 .send(ProgramCommands::UpdateSender(Some(gui_send)))
@@ -322,17 +321,10 @@ pub fn music_loop<'a>(
                                 music_obj.shuffle = false;
                             } else {
                                 // now, we match from the config
-                                music_obj.list = match config.load().shuffle_type {
-                                    ShuffleType::Regular => {
-                                        crate::player::sort::regular_shuffle(music_obj.list)
-                                    }
-                                    ShuffleType::WeightBias => {
-                                        crate::player::sort::shuffle_weight_bias(music_obj.list)
-                                    }
-                                    ShuffleType::Cluster => {
-                                        crate::player::sort::cluster_shuffle(music_obj.list)
-                                    }
-                                };
+                                music_obj.list = crate::player::sort::apply_shuffle(
+                                    music_obj.list,
+                                    config.load().shuffle_type,
+                                );
                                 music_obj.shuffle = true;
                                 // ok this seems to fix #33, but why does the non-paused version not need this?
                                 // i probably would've noticed something by now...
@@ -355,17 +347,10 @@ pub fn music_loop<'a>(
                             }
                             // this *should* stay consistent... (talkin bout icon in gui vs actual shuffle status)
                             if music_obj.shuffle {
-                                music_obj.list = match config.load().shuffle_type {
-                                    ShuffleType::Regular => {
-                                        crate::player::sort::regular_shuffle(music_obj.list)
-                                    }
-                                    ShuffleType::WeightBias => {
-                                        crate::player::sort::shuffle_weight_bias(music_obj.list)
-                                    }
-                                    ShuffleType::Cluster => {
-                                        crate::player::sort::cluster_shuffle(music_obj.list)
-                                    }
-                                };
+                                music_obj.list = crate::player::sort::apply_shuffle(
+                                    music_obj.list,
+                                    config.load().shuffle_type,
+                                );
                             }
                             music_obj.playlist = name;
                         }
@@ -381,17 +366,10 @@ pub fn music_loop<'a>(
                             }
                             // this *should* stay consistent... (talkin bout icon in gui vs actual shuffle status)
                             if music_obj.shuffle {
-                                music_obj.list = match config.load().shuffle_type {
-                                    ShuffleType::Regular => {
-                                        crate::player::sort::regular_shuffle(music_obj.list)
-                                    }
-                                    ShuffleType::WeightBias => {
-                                        crate::player::sort::shuffle_weight_bias(music_obj.list)
-                                    }
-                                    ShuffleType::Cluster => {
-                                        crate::player::sort::cluster_shuffle(music_obj.list)
-                                    }
-                                };
+                                music_obj.list = crate::player::sort::apply_shuffle(
+                                    music_obj.list,
+                                    config.load().shuffle_type,
+                                );
                             }
                             music_obj.playlist = uuid;
                             // generate the random song..
@@ -623,23 +601,10 @@ pub fn music_loop<'a>(
                                                 music_obj.count = index;
                                                 music_obj.shuffle = false;
                                             } else {
-                                                music_obj.list = match config.load().shuffle_type {
-                                                    ShuffleType::Regular => {
-                                                        crate::player::sort::regular_shuffle(
-                                                            music_obj.list,
-                                                        )
-                                                    }
-                                                    ShuffleType::WeightBias => {
-                                                        crate::player::sort::shuffle_weight_bias(
-                                                            music_obj.list,
-                                                        )
-                                                    }
-                                                    ShuffleType::Cluster => {
-                                                        crate::player::sort::cluster_shuffle(
-                                                            music_obj.list,
-                                                        )
-                                                    }
-                                                };
+                                                music_obj.list = crate::player::sort::apply_shuffle(
+                                                    music_obj.list,
+                                                    config.load().shuffle_type,
+                                                );
                                                 music_obj.shuffle = true;
                                                 // im adding this. idk why it seemingly doesnt matter
                                                 music_obj.count = music_obj
@@ -662,23 +627,10 @@ pub fn music_loop<'a>(
                                                     fetch::get_all_from_playlist(&name).unwrap();
                                             }
                                             if music_obj.shuffle {
-                                                music_obj.list = match config.load().shuffle_type {
-                                                    ShuffleType::Regular => {
-                                                        crate::player::sort::regular_shuffle(
-                                                            music_obj.list,
-                                                        )
-                                                    }
-                                                    ShuffleType::WeightBias => {
-                                                        crate::player::sort::shuffle_weight_bias(
-                                                            music_obj.list,
-                                                        )
-                                                    }
-                                                    ShuffleType::Cluster => {
-                                                        crate::player::sort::cluster_shuffle(
-                                                            music_obj.list,
-                                                        )
-                                                    }
-                                                };
+                                                music_obj.list = crate::player::sort::apply_shuffle(
+                                                    music_obj.list,
+                                                    config.load().shuffle_type,
+                                                );
                                             }
                                             music_obj.playlist = name;
                                             info!("length below: {}", music_obj.list.len())
@@ -746,23 +698,10 @@ pub fn music_loop<'a>(
                                             }
                                             // this *should* stay consistent... (talkin bout icon in gui vs actual shuffle status)
                                             if music_obj.shuffle {
-                                                music_obj.list = match config.load().shuffle_type {
-                                                    ShuffleType::Regular => {
-                                                        crate::player::sort::regular_shuffle(
-                                                            music_obj.list,
-                                                        )
-                                                    }
-                                                    ShuffleType::WeightBias => {
-                                                        crate::player::sort::shuffle_weight_bias(
-                                                            music_obj.list,
-                                                        )
-                                                    }
-                                                    ShuffleType::Cluster => {
-                                                        crate::player::sort::cluster_shuffle(
-                                                            music_obj.list,
-                                                        )
-                                                    }
-                                                };
+                                                music_obj.list = crate::player::sort::apply_shuffle(
+                                                    music_obj.list,
+                                                    config.load().shuffle_type,
+                                                );
                                             }
                                             music_obj.playlist = uuid;
                                             // generate the random song..
