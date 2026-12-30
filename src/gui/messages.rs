@@ -46,7 +46,7 @@ pub enum ProgramCommands {
     SearchYouTube(String),
     SearchYouTubeResults(Vec<crate::types::YouTubeSearchResult>),
     Debug, // a message that has its associated action changed with the debug in question
-    AddToDownloadFeedback(String, Result<YouTubeData, AppError>), // String = youtubelink, Result<string> = title - author
+    RefreshActivePlaylist,
     UpdateSearch(String), // for updating the string that is used in the regex search
     GoToSong,
     SongFound(Result<PungeMusicObject, AppError>), // when the song is found from GoToSong, this is called

@@ -394,20 +394,22 @@ pub fn init_download<'a>(
     let id = id.to_string();
     println!("link: {} {} {} {}", &link, &output_path, &jpg_path, &id);
     sipper(move |mut sender| async move {
-        let temp_path = format!("./{}", id); // exports as .opus, so ./<id>.opus
+        let temp_path = format!("./{}", id); // exports as whatever it wants, .opus or .wemb sometimes or .m4a
+        let out_template = format!("{}.%(ext)s", temp_path);
+        info!("temporary path in dir for download file: {}", &temp_path);
         let mut cmd = Command::new("yt-dlp.exe")
             .args([
                 "-x",
                 &link,
                 "-o",
-                &temp_path,
+                &out_template,
                 "--write-thumbnail",
                 "--convert-thumbnails",
                 "jpg",
                 "--newline",
                 "--progress",
-                "--extractor-args",
-                "youtube:player-client=web_embedded",
+                // "--extractor-args",
+                // "youtube:player-client=web_embedded",
                 "-v",
             ])
             .stdout(Stdio::piped()) // required or stdout is None
@@ -430,40 +432,44 @@ pub fn init_download<'a>(
             .map_err(|e| AppError::YoutubeError(e.to_string()))
             .unwrap();
         // check to ensure the file actually exists, we can check for a few alt file formats that youtube sometimes throws at us
-
-        if status.success() {
-            // it ran successfully, now we can convert to mp3
-            let mut candidate: String = String::from("opus");
-            if !Path::new(&temp_path).exists() {
-                warn!("The file path is not found, will iter over dir and replace it",);
-                for entry in std::fs::read_dir("./").unwrap() {
-                    let entry = entry.unwrap();
-                    let name = entry.file_name().to_string_lossy().into_owned();
-                    let Some(ext) = entry
-                        .path()
-                        .extension()
-                        .map(|e| e.to_string_lossy().into_owned())
-                    else {
-                        continue;
-                    };
-                    if name.starts_with(&id) && ext != String::from("jpg") {
-                        warn!("couldn't find opus file path, gonna try: {}", &name);
-                        candidate = name
-                    }
-                }
+        info!(
+            "does {} exist?: {}",
+            &temp_path,
+            if std::path::Path::new(&temp_path).exists() {
+                "true"
+            } else {
+                "false"
             }
+        );
+        if status.success() {
+            // optional candidates for the extension
+            let Some(candidate) = ["opus", "m4a", "webm", "ogg", "mp3", "aac"]
+                .iter()
+                .map(|ext| format!("{}.{}", temp_path, ext))
+                .find(|p| std::path::Path::new(p).exists())
+            else {
+                sender
+                    .send(ProgramCommands::YouTubeDownloadFinished(Err(
+                        AppError::FileError(format!(
+                            "no downloaded audio file found for {}",
+                            temp_path
+                        )),
+                    )))
+                    .await;
+                return Err(AppError::FileError("downloaded file not found".to_string()));
+            };
             sender
                 .send(ProgramCommands::YouTubeDownloadProgress("50".to_string())) // meaning we are 50% done cause we've downloaded it!
                 .await;
+            info!(
+                "we are trying to edit: {}. exists?: {:?}",
+                &candidate,
+                std::path::Path::new(&candidate).exists()
+            );
             let mut ffmpeg_cmd = Command::new("ffmpeg.exe")
                 .args([
                     "-i",
-                    &format!(
-                        "{}.{}",
-                        &temp_path,
-                        // default
-                        candidate
-                    ),
+                    &candidate, // the resolved path
                     "-vn",
                     "-c:a",
                     "libmp3lame",

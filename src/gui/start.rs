@@ -533,7 +533,7 @@ impl App {
                                 self.refresh_playlist();
                                 self.download_page.download_progress = 0.0;
                                 Task::perform(crate::db::insert::add_to_main(e), |res| match res {
-                                    Ok(t) => ProgramCommands::Debug, // return to and improve ig
+                                    Ok(t) => ProgramCommands::RefreshActivePlaylist, // return to and improve ig
                                     Err(e) => ProgramCommands::Debug,
                                 })
                             }
@@ -553,7 +553,7 @@ impl App {
                 let _ = std::fs::remove_file(jpg); // we'll just ignore this...
                 match std::fs::remove_file(&old_audio_path) {
                     Ok(_) => {
-                        info!("file removed successfully!");
+                        info!("file removed successfully!: {}", &old_audio_path);
                     }
                     Err(e) => {
                         warn!("failed to remove old path: {e}\n{old_audio_path}");
@@ -584,55 +584,6 @@ impl App {
                 Task::none()
             }
 
-            ProgramCommands::AddToDownloadFeedback(link, youtubedata) => {
-                // remove it from the download list, since it has either been downloaded, or failed to download
-                self.download_list.swap_remove(
-                    // swap remove is a little quicker, and order doesn't matter :)
-                    self.download_list
-                        .iter()
-                        .position(|x| *x == link)
-                        .expect("Failure removing!"),
-                );
-                let feedback = match youtubedata {
-                    Ok(t) => {
-                        // if we are listening to main, update the playlist with the song we just added
-                        if self.current_song.load().playlist == "main" {
-                            info!("we are listening to main, refresh...");
-                            self.refresh_playlist();
-                            self.sender
-                                .as_mut()
-                                .unwrap()
-                                .send(PungeCommand::ChangePlaylist(String::from("main")))
-                                .unwrap();
-                        }
-                        format!("{} - {} Downloaded Successfully", t.title, t.author)
-                    }
-                    Err(e) => {
-                        error!("ERROR DOWNLOADING: {:?} {:?}", e, &link);
-                        // if the problem occured from playlist, there is an existing entry for the obj, but if it failed, we want to
-                        // remove that, since it will cause a panic on null fields.
-                        // so case where the link is less than 11 chars, it will panic on subtract overflow..
-                        if link.len() < 12 {
-                            warn!("ignoring potential delte action, link is too short");
-                        } else {
-                            match crate::db::update::delete_from_uuid(
-                                &link[link.len() - 11..], // last 11 chars of the url, aka uniqueid
-                            ) {
-                                Ok(_t) => {
-                                    info!("Deleted successfully: {}", &link);
-                                }
-                                Err(_e) => {
-                                    info!("nothin to delete")
-                                }
-                            };
-                        }
-                        format!("Error downloading: {}\n{:?}", link, e)
-                    }
-                };
-                self.download_page.download_feedback.push(feedback);
-
-                Task::none()
-            }
             ProgramCommands::Debug => Task::none(),
             ProgramCommands::CloseRequested(window_id) => {
                 let lcl = self.current_song.load();
@@ -1233,6 +1184,15 @@ impl App {
                 self.current_view = Page::Main;
                 Task::none()
             }
+            ProgramCommands::RefreshActivePlaylist => {
+                // called when a song is successfully downloaded, we pull data back from main
+                self.sender
+                    .as_mut()
+                    .unwrap()
+                    .send(PungeCommand::ChangePlaylist(String::from("main")))
+                    .unwrap();
+                Task::none()
+            }
             ProgramCommands::OpenPlaylistEditPage(playlist) => {
                 self.current_view = Page::Playlist;
                 self.playlist_page.user_title = playlist.title;
@@ -1518,6 +1478,7 @@ impl App {
         info!("refreshing playlists...");
         // to avoid unnecessary calls to the db, we need to store the offset in self.user_playlists
         if self.viewing_playlist.to_lowercase() == "main" {
+            self.table_content = crate::gui::widgets::list::Content::new(); // empty it
             let new = get_all_main().unwrap();
             self.table_content = new
                 .into_iter()
